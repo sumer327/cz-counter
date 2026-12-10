@@ -294,7 +294,19 @@ const REPAIR_CATS = ["iphone"];   // categories that use cosmetic condition + re
 const TIERS = [              // offer line: % under max buy
   {k:"Home run", off:.25, c:"var(--t1)"}, {k:"Strong", off:.15, c:"var(--t2)"},
   {k:"Average", off:.10, c:"var(--t3)"}, {k:"Max", off:0, c:"var(--t4)"}];
-const S = {cat:null, model:null, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false, parts:0, box:"phone"};
+const S = {cat:null, model:null, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false, parts:0, color:null, box:"phone"};
+// Atlas color deductions (carrier-locked / financed iPhones only; Atlas pays unlocked the same for every color).
+// Comes from the Master Buyback Sheet tab 'ATLAS COLOR DEDUCTIONS' (data.json colorDed), refreshed daily from Atlas. Dec 10 2026 (Sam).
+function colorDedFor(r){ if (!r || r.cat !== "iphone" || r.track !== "financed" || !D || !D.colorDed) return null; return D.colorDed[r.model.toUpperCase().replace(/^IPHONE\s+/, "")] || null; }
+const colorAmt = (c, cond) => cond === "new" ? (c.new || 0) : (c.used || 0);
+function colorDeduct(cd, cond){   // {amt, label}; no color picked yet = worst case so nobody overpays
+  if (!cd) return null;
+  if (S.color === "__list") return {amt:0, label:"Color"};
+  const c = cd.colors.find(x => x.c === S.color);
+  if (c) return {amt:colorAmt(c, cond), label:`Color (${c.c})`};
+  const worst = Math.max(0, ...cd.colors.map(x => colorAmt(x, cond)));
+  return {amt:worst, label:"Color not picked (worst case)"};
+}
 let D = null;
 
 const $ = id => document.getElementById(id);
@@ -358,7 +370,7 @@ function drawCats(){
   CATS.forEach(c => { const b = chip(c.label, c.sub, S.cat === c.id, () => pickCat(c.id)); b.classList.add("cat"); el.append(b); });
 }
 function pickCat(id){
-  Object.assign(S, {cat:id, model:null, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false, parts:0});
+  Object.assign(S, {cat:id, model:null, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false, parts:0, color:null});
   store.set("ca-cat", id);
   drawCats();
   const other = id === "other";
@@ -399,7 +411,7 @@ function drawModels(){
   const q = $("q").value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const el = $("models"); el.innerHTML = "";
   modelsFor(S.cat).filter(m => { const hay = (m + " " + macA(m)).toLowerCase(); return q.every(w => hay.includes(w)); }).forEach(m => {
-    el.append(chip(m, S.cat === "mac" ? macA(m) : "", S.model === m, () => { Object.assign(S, {model:m, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false}); drawModels(); autoPick(); drawRest(); }));
+    el.append(chip(m, S.cat === "mac" ? macA(m) : "", S.model === m, () => { Object.assign(S, {model:m, storage:null, opt:null, cond:null, screen:false, back:false, battery:false, faceid:false, color:null}); drawModels(); autoPick(); drawRest(); }));
   });
   if (!el.children.length) el.innerHTML = `<span class="fresh">No match on the sheet. Try fewer words, or use “Something else” for a live Swappa appraisal.</span>`;
   $("s-model").classList.remove("off");
@@ -506,6 +518,19 @@ function drawConds(){
   });
   // deductions
   if (repairMode){
+    const cd = colorDedFor(r);
+    if (cd){
+      const ct = document.createElement("div"); ct.className = "lbl"; ct.textContent = "Color (Atlas pays less for some colors on locked / financed)"; de.append(ct);
+      const cw = document.createElement("div"); cw.className = "chips"; cw.style.marginBottom = "12px";
+      const nc = S.cond === "new";
+      cd.colors.forEach(c => {
+        const a = colorAmt(c, S.cond || "used");
+        const sub = a ? `−${usd(a)}` : (c.new && !nc ? "sealed only: −$0" : "−$0");
+        cw.append(chip(c.c, sub, S.color === c.c, () => { S.color = c.c; drawConds(); drawSlip(); }));
+      });
+      cw.append(chip(cd.list ? `${cd.list} / any other` : "Any other color", "−$0", S.color === "__list", () => { S.color = "__list"; drawConds(); drawSlip(); }));
+      de.append(cw);
+    }
     const t = document.createElement("div"); t.className = "lbl"; t.textContent = "Repairs it needs (each one comes off the price)"; de.append(t);
     const sd = screenDed(r);
     de.append(check("screen", "Screen cracked or LCD broken", sd != null ? `−${usd(sd)}` : "pays the damaged price", S.screen, v => { S.screen = v; drawSlip(); }));
@@ -575,6 +600,9 @@ function compute(r){
     if (S.back && r.backGlass){ max -= r.backGlass; out.lines.push(["Back glass", -r.backGlass]); }
     if (S.battery){ const b = battFor(r); max -= b; out.lines.push(["Battery <80%", -b]); }
     if (S.parts){ max -= S.parts; out.lines.push(["Part cost", -S.parts]); }
+    const cdd = colorDeduct(colorDedFor(r), cond);
+    if (cdd && cdd.amt){ max -= cdd.amt; out.lines.push([cdd.label, -cdd.amt]); }
+    if (cdd && cdd.amt && !S.color) out.alerts.push(["warn", "<b>Pick the color.</b> Atlas takes money off some colors on locked / financed phones, so the max assumes the worst until you pick."]);
     out.cond = parts && base === dmg ? "damaged" : cond;
   } else {
   out.lines.push([COND.find(c => c.k === cond).l, base]);
@@ -623,7 +651,7 @@ function drawSlip(){
   if (EMBED) posBuy({cat: S.cat, model: r.model, storage: r.storage === "-" ? "" : r.storage, carrierRaw: r.carrier, carrier: optLabel, cond: o.cond,
     condLabel: (COND.find(c => c.k === o.cond) || {}).l || o.cond, max: o.max, start: o.start, swappa: o.swappa ? o.swappa.v : null,
     atlas: num(r.atlas) ? r.atlas : null, retail: num(r.retail) ? r.retail : null, lines: o.lines, track: r.track || "",
-    repairs: {screen: S.screen, back: S.back, battery: S.battery, faceid: S.faceid, parts: S.parts}});
+    repairs: {screen: S.screen, back: S.back, battery: S.battery, faceid: S.faceid, parts: S.parts, color: S.color === "__list" ? "list" : S.color}});
 }
 function emptySlip(){
   $("slip").innerHTML = `<div class="empty"><b>${S.model ? "Finish the details" : "Pick a device"}</b>${S.model ? "Choose storage and carrier to see the offer." : "Max buy, opening offer, Atlas, Swappa, retail and stock show up here."}</div>`;
